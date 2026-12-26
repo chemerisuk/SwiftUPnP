@@ -108,17 +108,19 @@ class SSDPDiscovery: NSObject {
             })
 
             if let httpMethodLine = httpMethodLine {
+                if httpMethodLine.uppercased().hasPrefix("NOTIFY") {
+                    Logger.swiftUPnP.notice("SSDP raw NOTIFY: line='\(httpMethodLine, privacy: .public)', nts='\(headers["nts"] ?? "nil", privacy: .public)', nt='\(headers["nt"] ?? "nil", privacy: .public)', usn='\(headers["usn"] ?? "nil", privacy: .public)'")
+                }
+
                 let nts = headers["nts"]?.lowercased()
                 switch (httpMethodLine, nts) {
-                case (let line, _) where line.hasPrefix("HTTP/1.1 200"):
+                case (let line, _) where line.hasPrefix("HTTP/1.1 200") || line.hasPrefix("HTTP/1.0 200"):
                     handleSSDPMessage(.searchResponse, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some("ssdp:alive")):
+                case (let line, .some("ssdp:alive")) where line.uppercased().hasPrefix("NOTIFY "):
                     handleSSDPMessage(.availableNotification, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some("ssdp:update")):
+                case (let line, .some("ssdp:update")) where line.uppercased().hasPrefix("NOTIFY "):
                     handleSSDPMessage(.updateNotification, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some("ssdp:byebye")):
-                    // Byebye messages don't have a location, and a device is removed by its id/uuid only. The host
-                    // header (the multicast address) is only a stand-in, and needs a scheme to make a valid URL.
+                case (let line, .some("ssdp:byebye")) where line.uppercased().hasPrefix("NOTIFY "):
                     Logger.swiftUPnP.notice("SSDP byebye received: usn=\(headers["usn"] ?? "nil", privacy: .public), nt=\(headers["nt"] ?? "nil", privacy: .public)")
                     headers["location"] = "http://\(headers["host"] ?? "\(multicastGroupAddress):\(multicastUDPPort)")"
                     handleSSDPMessage(.unavailableNotification, headers: headers)
