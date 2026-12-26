@@ -119,6 +119,7 @@ class SSDPDiscovery: NSObject {
                 case ("NOTIFY * HTTP/1.1", .some("ssdp:byebye")):
                     // Byebye messages don't have a location, and a device is removed by its id/uuid only. The host
                     // header (the multicast address) is only a stand-in, and needs a scheme to make a valid URL.
+                    Logger.swiftUPnP.notice("SSDP byebye received: usn=\(headers["usn"] ?? "nil", privacy: .public), nt=\(headers["nt"] ?? "nil", privacy: .public)")
                     headers["location"] = "http://\(headers["host"] ?? "\(multicastGroupAddress):\(multicastUDPPort)")"
                     handleSSDPMessage(.unavailableNotification, headers: headers)
                 default:
