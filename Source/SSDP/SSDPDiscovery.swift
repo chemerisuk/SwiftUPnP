@@ -44,18 +44,18 @@ class SSDPDiscovery: NSObject {
     let multicastGroupAddress = "239.255.255.250"
     let multicastUDPPort: UInt16 = 1900
     var types = [String]()
-    
+
     func searchRequestData(forType type: String) -> Data? {
         ["M-SEARCH * HTTP/1.1",
          "HOST: \(multicastGroupAddress):\(multicastUDPPort)",
          "MAN: \"ssdp:discover\"",
          "ST: \(type)",
-         "MX: 3",
+         "MX: 1",
          "USER-AGENT: \(UserAgentGenerator().UAString)\r\n\r\n"].joined(separator: "\r\n").data(using: .utf8)
     }
-    
+
     func handleSSDPMessage(_ messageType: SSDPMessageType, headers: [String: String]) {
-        guard let device = device(from: headers) else { return }
+        guard let device = device(from: headers, isByebye: messageType == .unavailableNotification) else { return }
         if messageType == .unavailableNotification {
             Task {
                 await UPnPRegistry.shared.remove(device)
@@ -68,48 +68,56 @@ class SSDPDiscovery: NSObject {
         }
     }
 
-    /// The device a message is about, when it is one of the types searched for.
-    func device(from headers: [String: String]) -> UPnPDevice? {
+    /// The device a message is about, when it is one of the types searched for (or any byebye matching a known UUID).
+    func device(from headers: [String: String], isByebye: Bool = false) -> UPnPDevice? {
         guard let usnRawValue = headers["usn"] else { return nil }
         let usnComponents = usnRawValue.components(separatedBy: "::")
-        guard usnComponents.count == 2,
+        guard let uuid = usnComponents.first, !uuid.isEmpty,
               let locationString = headers["location"],
               let locationURL = URL(string: locationString),
               /// NT = Notification Type - SSDP discovered from device advertisements
               /// ST = Search Target - SSDP discovered as a result of using M-SEARCH requests
-              let ssdpType = (headers["st"] != nil ? headers["st"] : headers["nt"]),
-              types.contains(ssdpType) else { return nil }
+              let ssdpType = (headers["st"] ?? headers["nt"]) else { return nil }
 
-        return UPnPDevice(uuid: usnComponents[0], deviceId: usnComponents[1], deviceType: ssdpType, url: locationURL, lastSeen: Date())
+        // For alive/search responses, strictly filter by requested types.
+        // For ssdp:byebye, devices often only send NT: upnp:rootdevice or NT: uuid:... on power-off,
+        // so allow any NT and let UPnPRegistry match by UUID/ID.
+        if !isByebye {
+            guard types.contains(ssdpType) else { return nil }
+        }
+
+        let deviceId = usnComponents.count >= 2 ? usnComponents[1] : ssdpType
+        return UPnPDevice(uuid: uuid, deviceId: deviceId, deviceType: ssdpType, url: locationURL, lastSeen: Date())
     }
-    
+
     func processData(_ data: Data) {
         if let message = String(data: data, encoding: .utf8) {
             var httpMethodLine: String?
             var headers = [String: String]()
-            
+
             message.enumerateLines(invoking: { (line, stop) -> () in
                 if httpMethodLine == nil {
-                    httpMethodLine = line
-                } else {
-                    let parts = line.components(separatedBy: ": ")
-                    if parts.count == 2 {
-                        headers[String(parts[0].lowercased())] = String(parts[1])
+                    httpMethodLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if let colonIndex = line.firstIndex(of: ":") {
+                    let key = line[..<colonIndex].trimmingCharacters(in: .whitespaces).lowercased()
+                    let value = line[line.index(after: colonIndex)...].trimmingCharacters(in: .whitespaces)
+                    if !key.isEmpty {
+                        headers[key] = value
                     }
                 }
             })
-            
+
             if let httpMethodLine = httpMethodLine {
-                let nts = headers["nts"]
+                let nts = headers["nts"]?.lowercased()
                 switch (httpMethodLine, nts) {
-                case ("HTTP/1.1 200 OK", _):
+                case (let line, _) where line.hasPrefix("HTTP/1.1 200"):
                     handleSSDPMessage(.searchResponse, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some(let notificationType)) where notificationType == "ssdp:alive":
+                case ("NOTIFY * HTTP/1.1", .some("ssdp:alive")):
                     handleSSDPMessage(.availableNotification, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some(let notificationType)) where notificationType == "ssdp:update":
+                case ("NOTIFY * HTTP/1.1", .some("ssdp:update")):
                     handleSSDPMessage(.updateNotification, headers: headers)
-                case ("NOTIFY * HTTP/1.1", .some(let notificationType)) where notificationType == "ssdp:byebye":
-                    // Byebye messages don't have a location, and a device is removed by its id only. The host
+                case ("NOTIFY * HTTP/1.1", .some("ssdp:byebye")):
+                    // Byebye messages don't have a location, and a device is removed by its id/uuid only. The host
                     // header (the multicast address) is only a stand-in, and needs a scheme to make a valid URL.
                     headers["location"] = "http://\(headers["host"] ?? "\(multicastGroupAddress):\(multicastUDPPort)")"
                     handleSSDPMessage(.unavailableNotification, headers: headers)

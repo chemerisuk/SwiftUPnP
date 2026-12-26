@@ -296,14 +296,20 @@ public class UPnPRegistry {
 
     @MainActor
     func remove(_ device: UPnPDevice) {
-        guard let device = devices.first(where: { $0.id == device.id }) else { return }
-        Logger.swiftUPnP.notice("Device lost: \(device.id, privacy: .public)")
-        devices.removeAll(where: { $0.id == device.id })
-        // A device that was still loading was never announced.
-        if device.servicesLoaded {
-            deviceRemovedSubject.send(device)
+        let matchingDevices = devices.filter { $0.id == device.id || $0.uuid == device.uuid }
+        guard !matchingDevices.isEmpty else { return }
+
+        for target in matchingDevices {
+            Logger.swiftUPnP.notice("Device lost: \(target.id, privacy: .public)")
+        }
+        devices.removeAll { $0.id == device.id || $0.uuid == device.uuid }
+
+        // Notify only for devices that finished loading and were announced.
+        for target in matchingDevices where target.servicesLoaded {
+            deviceRemovedSubject.send(target)
         }
     }
+
     
     /// Create a service that receives its events through this registry, and remember it so its
     /// callback url can be refreshed when the event delivery path is rebuilt.
