@@ -1,5 +1,5 @@
 //
-//  SSDPDiscoveryProtocol.swift
+//  SSDPDiscovery.swift
 //
 //  Copyright (c) 2023 Katoemba Software, (https://rigelian.net/)
 //
@@ -23,7 +23,6 @@
 //
 //  Created by Berrie Kremers on 03/03/2022.
 //
-
 
 import Foundation
 import os.log
@@ -80,7 +79,7 @@ class SSDPDiscovery: NSObject {
               let ssdpType = (headers["st"] ?? headers["nt"]) else { return nil }
 
         // For alive/search responses, strictly filter by requested types.
-        // For ssdp:byebye, devices often only send NT: upnp:rootdevice or NT: uuid:... on power-off,
+        // For ssdp:byebye, devices often only send NT: upnp:rootdevice or service types on power-off,
         // so allow any NT and let UPnPRegistry match by UUID/ID.
         if !isByebye {
             guard types.contains(ssdpType) else { return nil }
@@ -108,10 +107,6 @@ class SSDPDiscovery: NSObject {
             })
 
             if let httpMethodLine = httpMethodLine {
-                if httpMethodLine.uppercased().hasPrefix("NOTIFY") {
-                    Logger.swiftUPnP.notice("SSDP raw NOTIFY: line='\(httpMethodLine, privacy: .public)', nts='\(headers["nts"] ?? "nil", privacy: .public)', nt='\(headers["nt"] ?? "nil", privacy: .public)', usn='\(headers["usn"] ?? "nil", privacy: .public)'")
-                }
-
                 let nts = headers["nts"]?.lowercased()
                 switch (httpMethodLine, nts) {
                 case (let line, _) where line.hasPrefix("HTTP/1.1 200") || line.hasPrefix("HTTP/1.0 200"):
@@ -121,7 +116,8 @@ class SSDPDiscovery: NSObject {
                 case (let line, .some("ssdp:update")) where line.uppercased().hasPrefix("NOTIFY "):
                     handleSSDPMessage(.updateNotification, headers: headers)
                 case (let line, .some("ssdp:byebye")) where line.uppercased().hasPrefix("NOTIFY "):
-                    Logger.swiftUPnP.notice("SSDP byebye received: usn=\(headers["usn"] ?? "nil", privacy: .public), nt=\(headers["nt"] ?? "nil", privacy: .public)")
+                    // Byebye messages don't have a location, and a device is removed by its id/uuid only. The host
+                    // header (the multicast address) is only a stand-in, and needs a scheme to make a valid URL.
                     headers["location"] = "http://\(headers["host"] ?? "\(multicastGroupAddress):\(multicastUDPPort)")"
                     handleSSDPMessage(.unavailableNotification, headers: headers)
                 default:
